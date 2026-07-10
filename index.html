@@ -1217,10 +1217,21 @@
 
                 allSheets = sheets;
 
-                // Default to latest sheet with actual data (current quarter)
+                // Default to the quarter containing today's date. Fall back to the
+                // latest sheet with data when that quarter has not been added yet.
+                const today = new Date();
+                const currentYear = today.getFullYear();
+                const currentQuarterStart = Math.floor(today.getMonth() / 3) * 3 + 1;
+                const currentQuarterIdx = allSheets.findIndex(s =>
+                    s.year === currentYear &&
+                    s.startMonth === currentQuarterStart &&
+                    s.endMonth === currentQuarterStart + 2
+                );
                 const idxWithData = allSheets.map((s, i) => ({ i, nonZero: s.salesData.filter(d => d.total > 0).length }))
                     .filter(x => x.nonZero > 0);
-                activeSheetIdx = idxWithData.length ? idxWithData[idxWithData.length - 1].i : allSheets.length - 1;
+                activeSheetIdx = currentQuarterIdx >= 0
+                    ? currentQuarterIdx
+                    : (idxWithData.length ? idxWithData[idxWithData.length - 1].i : allSheets.length - 1);
                 if (activeSheetIdx >= allSheets.length) activeSheetIdx = allSheets.length - 1;
 
                 // Set current data from active sheet
