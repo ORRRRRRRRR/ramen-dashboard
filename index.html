@@ -448,6 +448,10 @@
             0,              // Current/active quarter (always present)
             1797864535,     // 2026-1~3 (archived)
         ];
+        // Start year of archived sheets, used when tab names cannot be read
+        const KNOWN_YEARS = { 1797864535: 2026 };
+        // Sheets before this year use a different column layout; PAST_DATA covers them
+        const FIRST_SHEET_YEAR = 2026;
 
         // ==================== DATA FETCH ====================
         function fetchSheet(sheetNameOrGid) {
@@ -525,17 +529,19 @@
         }
 
         // ==================== MULTI-SHEET DISCOVERY ====================
-        // Infer year from month range: if months are 1-6 and current real month is 1-6, it's this year.
-        // If months are 10-12 and current real month is 1-3, it's likely last year.
+        // Tab names carry the period, e.g. "着予シート（2026-10～12）". Returns the start year or null.
+        function yearFromTabName(name) {
+            const m = /(20\d{2})\s*[-‐−–\/年.]\s*\d{1,2}/.exec(name || '');
+            return m ? parseInt(m[1]) : null;
+        }
+
+        // Fallback when the tab name has no year: pick the year that puts the
+        // sheet's months closest to today. Only reliable for the current sheet.
         function inferYear(months) {
             const now = new Date();
-            const currentYear = now.getFullYear();
-            const currentMonth = now.getMonth() + 1;
-            const maxMonth = Math.max(...months);
-            const minMonth = Math.min(...months);
-            // If the data months are far ahead of current month, likely last year
-            if (minMonth > currentMonth + 3) return currentYear - 1;
-            return currentYear;
+            const today = now.getFullYear() * 12 + now.getMonth();
+            const middle = (Math.min(...months) + Math.max(...months)) / 2 - 1;
+            return Math.round((today - middle) / 12);
         }
 
         async function discoverAndFetchSheets() {
@@ -544,25 +550,33 @@
 
             // Step 1: Try to discover all gids from HTML page
             let discoveredGids = [];
+            const tabNames = {};      // gid -> tab name
             try {
                 const resp = await fetch(`https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/htmlview`);
                 if (resp.ok) {
                     const html = await resp.text();
                     const matches = [...html.matchAll(/gid[=:](\d+)/g)];
                     discoveredGids = [...new Set(matches.map(m => parseInt(m[1])))];
+                    for (const m of html.matchAll(/name: "((?:[^"\\]|\\.)*)"[^}]*?gid: "(\d+)"/g)) tabNames[m[2]] = m[1];
                     console.log('Discovered gids from HTML:', discoveredGids);
                 }
             } catch (e) {
                 console.log('HTML discovery failed:', e.message);
             }
 
-            // Merge known + discovered gids (deduplicated)
-            const allGids = [...new Set([...KNOWN_GIDS, ...discoveredGids])];
+            // Merge discovered + known gids (deduplicated). Discovered first: gid=0 returns
+            // the first tab again, and the copy with a tab name must win.
+            const allGids = [...new Set([...discoveredGids, ...KNOWN_GIDS])];
             console.log('All gids to probe:', allGids);
 
             // Step 2: Fetch each gid
             for (let i = 0; i < allGids.length; i++) {
                 const gid = allGids[i];
+                const namedYear = yearFromTabName(tabNames[gid]) ?? KNOWN_YEARS[gid] ?? null;
+                if (namedYear !== null && namedYear < FIRST_SHEET_YEAR) {
+                    console.log(`  Skip (before ${FIRST_SHEET_YEAR}): gid=${gid}`);
+                    continue;
+                }
                 setStatus('loading', `シート取得中... (gid=${gid}, ${i + 1}/${allGids.length})`);
                 try {
                     const rows = await fetchSheet(gid);
@@ -583,7 +597,7 @@
                     // Auto-detect period from actual data content
                     const months = [...new Set(parsed.salesData.map(d => d.month))].sort((a, b) => a - b);
                     const minMonth = months[0], maxMonth = months[months.length - 1];
-                    const year = inferYear(months);
+                    const year = namedYear ?? inferYear(months);
 
                     for (const d of parsed.salesData) {
                         d.year = year;
